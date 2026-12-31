@@ -1,0 +1,621 @@
+import * as THREE from 'three';
+import './style.css';
+
+const $ = (selector) => document.querySelector(selector);
+const canvas = $('#game-canvas');
+const intro = $('#start-screen');
+const playButton = $('#play-button');
+const nameInput = $('#player-name');
+const roomInput = $('#room-name');
+const startPackSelect = $('#start-texture-pack');
+const packSelect = $('#texture-pack');
+const settingsPanel = $('#settings-panel');
+const statusDot = $('#connection-dot');
+const statusLabel = $('#connection-label');
+const roomLabel = $('#room-label');
+const chatLog = $('#chat-log');
+const chatInput = $('#chat-input');
+const toast = $('#toast');
+const fatalError = $('#fatal-error');
+
+const BLOCKS = [
+  { id: 1, name: 'STONE' },
+  { id: 2, name: 'DIRT' },
+  { id: 3, name: 'GRASS BLOCK' },
+  { id: 4, name: 'SAND' },
+  { id: 5, name: 'PLANKS' },
+  { id: 6, name: 'MOSS STONE' },
+  { id: 7, name: 'CRYSTAL' },
+];
+const PACK_NAMES = { meadow: 'Meadow', ember: 'Ember' };
+const worldBlocks = new Map();
+const meshes = [];
+const remotes = new Map();
+const keys = new Set();
+const clock = new THREE.Clock();
+const textureLoader = new THREE.TextureLoader();
+const textureCache = new Map();
+const raycaster = new THREE.Raycaster();
+const center = new THREE.Vector2(0, 0);
+const dummy = new THREE.Object3D();
+
+let selectedBlock = 3;
+let activePack = localStorage.getItem('mossvale-pack') || 'meadow';
+if (!(activePack in PACK_NAMES)) activePack = 'meadow';
+let playerName = 'Player';
+let roomName = 'greenhollow';
+let socket = null;
+let localPlayerId = null;
+let gameStarted = false;
+let pointerLocked = false;
+let yaw = 0;
+let pitch = -0.12;
+let velocityY = 0;
+let grounded = false;
+let lastMoveSend = 0;
+let toastTimer = 0;
+let worldRevision = 0;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x9dc2bd);
+scene.fog = new THREE.Fog(0x9dc2bd, 36, 125);
+const camera = new THREE.PerspectiveCamera(76, window.innerWidth / window.innerHeight, 0.1, 180);
+camera.rotation.order = 'YXZ';
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+scene.add(new THREE.HemisphereLight(0xe5f4ea, 0x596e58, 2.1));
+const sun = new THREE.DirectionalLight(0xfff0d4, 2.5);
+sun.position.set(-30, 48, 24);
+sun.castShadow = true;
+sun.shadow.mapSize.set(1024, 1024);
+sun.shadow.camera.left = -42;
+sun.shadow.camera.right = 42;
+sun.shadow.camera.top = 42;
+sun.shadow.camera.bottom = -42;
+sun.shadow.bias = -0.0003;
+scene.add(sun);
+scene.add(sun.target);
+
+const player = { x: 0.5, y: 13, z: 0.5 };
+const bodyHeight = 1.78;
+const bodyRadius = 0.29;
+const blockGeometry = new THREE.BoxGeometry(1, 1, 1);
+
+function keyOf(x, y, z) { return `${x},${y},${z}`; }
+function parseKey(key) { return key.split(',').map(Number); }
+function getBlock(x, y, z) { return worldBlocks.get(keyOf(x, y, z)) || 0; }
+function putBlock(x, y, z, id) {
+  const key = keyOf(x, y, z);
+  if (id === 0) worldBlocks.delete(key);
+  else worldBlocks.set(key, id);
+}
+function terrainHeight(x, z) {
+  return Math.floor(4 + Math.sin(x * 0.16) * 1.25 + Math.cos(z * 0.13) * 1.1 + Math.sin((x + z) * 0.085) * 0.7);
+}
+
+function generateWorld() {
+  worldBlocks.clear();
+  for (let x = -25; x <= 25; x += 1) {
+    for (let z = -25; z <= 25; z += 1) {
+      const top = terrainHeight(x, z);
+      for (let y = 0; y < top; y += 1) {
+        const id = y === top - 1 ? 3 : y >= top - 3 ? 2 : 1;
+        putBlock(x, y, z, id);
+      }
+    }
+  }
+  const trees = [[-9, -6], [-7, -5], [9, -8], [12, 7], [-13, 9], [5, 13], [16, -2], [-17, -1]];
+  for (const [x, z] of trees) {
+    const base = terrainHeight(x, z);
+    for (let y = 0; y < 4; y += 1) putBlock(x, base + y, z, 5);
+    for (let dx = -2; dx <= 2; dx += 1) {
+      for (let dz = -2; dz <= 2; dz += 1) {
+        for (let dy = 2; dy <= 5; dy += 1) {
+          if (Math.abs(dx) + Math.abs(dz) + Math.abs(dy - 3.5) < 4.8 && !(dx === 0 && dz === 0 && dy < 4)) {
+            putBlock(x + dx, base + dy, z + dz, 6);
+          }
+        }
+      }
+    }
+  }
+  const crystals = [[-4, -11], [4, -15], [15, 12], [-17, 14], [19, 17]];
+  for (const [x, z] of crystals) {
+    const base = terrainHeight(x, z);
+    putBlock(x, base, z, 7);
+    putBlock(x, base + 1, z, 7);
+  }
+  player.x = 0.5;
+  player.z = 0.5;
+  player.y = terrainHeight(0, 0) + 1.02;
+}
+
+function loadTexture(file) {
+  const url = `/textures/${activePack}/${file}.png`;
+  if (textureCache.has(url)) return textureCache.get(url);
+  const texture = textureLoader.load(url);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.magFilter = THREE.NearestFilter;
+  texture.minFilter = THREE.NearestFilter;
+  texture.generateMipmaps = false;
+  textureCache.set(url, texture);
+  return texture;
+}
+
+function materialFor(blockId) {
+  const basic = (file, options = {}) => new THREE.MeshStandardMaterial({ map: loadTexture(file), roughness: 0.94, ...options });
+  switch (blockId) {
+    case 1: return Array(6).fill(null).map(() => basic('stone'));
+    case 2: return Array(6).fill(null).map(() => basic('dirt'));
+    case 3: return [basic('grass_side'), basic('grass_side'), basic('grass_top'), basic('dirt'), basic('grass_side'), basic('grass_side')];
+    case 4: return Array(6).fill(null).map(() => basic('sand'));
+    case 5: return Array(6).fill(null).map(() => basic('planks'));
+    case 6: return Array(6).fill(null).map(() => basic('moss_stone'));
+    case 7: return Array(6).fill(null).map(() => basic('crystal', { roughness: 0.32, metalness: 0.08, emissive: new THREE.Color(0x16463b), emissiveIntensity: 0.24 }));
+    default: return Array(6).fill(null).map(() => basic('stone'));
+  }
+}
+
+function clearWorldMeshes() {
+  for (const mesh of meshes) {
+    scene.remove(mesh);
+    const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const material of materials) {
+      material.dispose();
+    }
+  }
+  meshes.length = 0;
+}
+
+function rebuildWorldMeshes() {
+  clearWorldMeshes();
+  const byId = new Map(BLOCKS.map((block) => [block.id, []]));
+  for (const [key, id] of worldBlocks.entries()) {
+    const position = parseKey(key);
+    if (byId.has(id)) byId.get(id).push(position);
+  }
+  for (const [id, positions] of byId.entries()) {
+    if (!positions.length) continue;
+    const mesh = new THREE.InstancedMesh(blockGeometry, materialFor(id), positions.length);
+    mesh.castShadow = id !== 7;
+    mesh.receiveShadow = true;
+    mesh.userData.blockPositions = positions;
+    positions.forEach(([x, y, z], index) => {
+      dummy.position.set(x + 0.5, y + 0.5, z + 0.5);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(index, dummy.matrix);
+    });
+    mesh.instanceMatrix.needsUpdate = true;
+    scene.add(mesh);
+    meshes.push(mesh);
+  }
+  worldRevision += 1;
+}
+
+function showToast(message) {
+  toast.textContent = message;
+  toast.classList.add('show');
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => toast.classList.remove('show'), 1900);
+}
+
+function setStatus(connected, label) {
+  statusDot.classList.toggle('connected', connected);
+  statusLabel.textContent = label;
+}
+
+function chooseBlock(id) {
+  selectedBlock = id;
+  document.querySelectorAll('.hotbar-slot').forEach((button) => {
+    button.classList.toggle('active', Number(button.dataset.block) === id);
+  });
+  $('#selected-label').textContent = BLOCKS.find((block) => block.id === id)?.name || 'BLOCK';
+}
+
+document.querySelectorAll('.hotbar-slot').forEach((button) => {
+  button.addEventListener('click', () => chooseBlock(Number(button.dataset.block)));
+});
+
+function applyTexturePack(pack) {
+  if (!(pack in PACK_NAMES)) return;
+  activePack = pack;
+  localStorage.setItem('mossvale-pack', pack);
+  packSelect.value = pack;
+  startPackSelect.value = pack;
+  rebuildWorldMeshes();
+  showToast(`${PACK_NAMES[pack]} テクスチャを適用しました`);
+}
+
+function addChatMessage(name, text, system = false) {
+  const item = document.createElement('div');
+  item.className = `chat-message${system ? ' system-message' : ''}`;
+  if (system) item.textContent = text;
+  else {
+    const strong = document.createElement('strong');
+    strong.textContent = name;
+    const span = document.createElement('span');
+    span.textContent = text;
+    item.append(strong, span);
+  }
+  chatLog.append(item);
+  while (chatLog.children.length > 35) chatLog.firstElementChild.remove();
+  chatLog.scrollTop = chatLog.scrollHeight;
+}
+
+function sendMessage(message) {
+  if (!socket || socket.readyState !== WebSocket.OPEN) return;
+  socket.send(JSON.stringify(message));
+}
+
+function makeNameSprite(name) {
+  const labelCanvas = document.createElement('canvas');
+  labelCanvas.width = 256;
+  labelCanvas.height = 64;
+  const context = labelCanvas.getContext('2d');
+  context.fillStyle = 'rgba(11,20,15,0.78)';
+  context.beginPath();
+  context.roundRect(6, 6, 244, 52, 12);
+  context.fill();
+  context.font = 'bold 25px Manrope, sans-serif';
+  context.textAlign = 'center';
+  context.textBaseline = 'middle';
+  context.fillStyle = '#eff5e8';
+  context.fillText(name.slice(0, 18), 128, 33, 220);
+  const texture = new THREE.CanvasTexture(labelCanvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent: true, depthWrite: false }));
+  sprite.scale.set(1.85, 0.46, 1);
+  sprite.position.y = 2.55;
+  return sprite;
+}
+
+function createRemoteAvatar(playerData) {
+  const group = new THREE.Group();
+  const bodyMat = new THREE.MeshStandardMaterial({ color: 0x6f9d78, roughness: 0.9 });
+  const skinMat = new THREE.MeshStandardMaterial({ color: 0xd6b18c, roughness: 0.9 });
+  const pantsMat = new THREE.MeshStandardMaterial({ color: 0x455f78, roughness: 0.9 });
+  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.76, 0.34), bodyMat);
+  torso.position.y = 1.15;
+  const head = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5), skinMat);
+  head.position.y = 1.82;
+  const leftArm = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.7, 0.24), bodyMat);
+  leftArm.position.set(-0.43, 1.18, 0);
+  const rightArm = leftArm.clone();
+  rightArm.position.x = 0.43;
+  const leftLeg = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.68, 0.28), pantsMat);
+  leftLeg.position.set(-0.17, 0.35, 0);
+  const rightLeg = leftLeg.clone();
+  rightLeg.position.x = 0.17;
+  group.add(torso, head, leftArm, rightArm, leftLeg, rightLeg, makeNameSprite(playerData.name || 'Player'));
+  group.traverse((object) => { if (object.isMesh) { object.castShadow = true; object.receiveShadow = true; } });
+  const position = playerData.position || { x: 0, y: 8, z: 0 };
+  group.position.set(position.x, position.y, position.z);
+  group.userData.target = new THREE.Vector3(position.x, position.y, position.z);
+  group.rotation.y = playerData.yaw || 0;
+  scene.add(group);
+  remotes.set(playerData.id, group);
+  return group;
+}
+
+function removeRemote(id) {
+  const group = remotes.get(id);
+  if (!group) return;
+  scene.remove(group);
+  group.traverse((object) => {
+    if (object.geometry) object.geometry.dispose();
+    if (object.material) {
+      const materials = Array.isArray(object.material) ? object.material : [object.material];
+      materials.forEach((material) => { if (material.map) material.map.dispose(); material.dispose(); });
+    }
+  });
+  remotes.delete(id);
+}
+
+function connectToRoom() {
+  const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  socket = new WebSocket(`${protocol}//${location.host}/ws`);
+  setStatus(false, 'サーバー接続中');
+  socket.addEventListener('open', () => {
+    setStatus(true, 'オンライン');
+    sendMessage({ type: 'join', name: playerName, room: roomName, position: player });
+    addChatMessage('', 'サーバーに接続しました。', true);
+  });
+  socket.addEventListener('message', (event) => {
+    let message;
+    try { message = JSON.parse(event.data); } catch { return; }
+    if (message.type === 'welcome') {
+      localPlayerId = message.id;
+      for (const remote of message.players || []) createRemoteAvatar(remote);
+      for (const [x, y, z, id] of message.blocks || []) putBlock(x, y, z, id);
+      rebuildWorldMeshes();
+      addChatMessage('', `${roomName} に参加しました。`, true);
+      return;
+    }
+    if (message.type === 'playerJoin') {
+      if (message.player?.id && message.player.id !== localPlayerId) {
+        createRemoteAvatar(message.player);
+        addChatMessage('', `${message.player.name} が参加しました。`, true);
+      }
+      return;
+    }
+    if (message.type === 'playerMove') {
+      const avatar = remotes.get(message.id);
+      if (avatar && message.position) {
+        avatar.userData.target.set(message.position.x, message.position.y, message.position.z);
+        avatar.userData.targetYaw = message.yaw || 0;
+      }
+      return;
+    }
+    if (message.type === 'playerLeave') {
+      removeRemote(message.id);
+      return;
+    }
+    if (message.type === 'block') {
+      putBlock(message.x, message.y, message.z, message.id);
+      rebuildWorldMeshes();
+      return;
+    }
+    if (message.type === 'chat') addChatMessage(message.name || 'Player', message.text || '');
+  });
+  socket.addEventListener('close', () => setStatus(false, '切断されました'));
+  socket.addEventListener('error', () => setStatus(false, '接続エラー'));
+}
+
+function setBlockAt(x, y, z, id, broadcastChange = true) {
+  if (Math.abs(x) > 128 || y < -8 || y > 128 || Math.abs(z) > 128) return;
+  putBlock(x, y, z, id);
+  rebuildWorldMeshes();
+  if (broadcastChange) sendMessage({ type: 'block', x, y, z, id });
+}
+
+function hitBlock() {
+  raycaster.setFromCamera(center, camera);
+  const hits = raycaster.intersectObjects(meshes, false);
+  if (!hits.length || hits[0].distance > 7) return null;
+  const hit = hits[0];
+  const coordinate = hit.object.userData.blockPositions?.[hit.instanceId];
+  if (!coordinate) return null;
+  return { coordinate, normal: hit.face?.normal?.clone() || new THREE.Vector3(0, 1, 0) };
+}
+
+function mineBlock() {
+  const hit = hitBlock();
+  if (!hit) return;
+  const [x, y, z] = hit.coordinate;
+  setBlockAt(x, y, z, 0);
+}
+
+function placeBlock() {
+  const hit = hitBlock();
+  if (!hit) return;
+  const [x, y, z] = hit.coordinate;
+  const normal = hit.normal;
+  const target = [x + Math.round(normal.x), y + Math.round(normal.y), z + Math.round(normal.z)];
+  const [tx, ty, tz] = target;
+  if (getBlock(tx, ty, tz)) return;
+  const playerMinX = Math.floor(player.x - bodyRadius);
+  const playerMaxX = Math.floor(player.x + bodyRadius);
+  const playerMinZ = Math.floor(player.z - bodyRadius);
+  const playerMaxZ = Math.floor(player.z + bodyRadius);
+  if (tx >= playerMinX && tx <= playerMaxX && tz >= playerMinZ && tz <= playerMaxZ && ty < player.y + bodyHeight && ty + 1 > player.y) return;
+  setBlockAt(tx, ty, tz, selectedBlock);
+}
+
+function bodyCollides(x, y, z) {
+  const minX = Math.floor(x - bodyRadius);
+  const maxX = Math.floor(x + bodyRadius);
+  const minZ = Math.floor(z - bodyRadius);
+  const maxZ = Math.floor(z + bodyRadius);
+  const minY = Math.floor(y + 0.06);
+  const maxY = Math.floor(y + bodyHeight - 0.08);
+  for (let bx = minX; bx <= maxX; bx += 1) {
+    for (let bz = minZ; bz <= maxZ; bz += 1) {
+      for (let by = minY; by <= maxY; by += 1) {
+        if (getBlock(bx, by, bz)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function findFloor(x, z, fromY) {
+  const samples = [[-bodyRadius, -bodyRadius], [-bodyRadius, bodyRadius], [bodyRadius, -bodyRadius], [bodyRadius, bodyRadius], [0, 0]];
+  let floor = -Infinity;
+  for (const [offsetX, offsetZ] of samples) {
+    const bx = Math.floor(x + offsetX);
+    const bz = Math.floor(z + offsetZ);
+    const start = Math.min(140, Math.floor(fromY + 1));
+    for (let by = start; by >= -8; by -= 1) {
+      if (getBlock(bx, by, bz)) { floor = Math.max(floor, by + 1); break; }
+    }
+  }
+  return Number.isFinite(floor) ? floor : -8;
+}
+
+function startGame() {
+  playerName = (nameInput.value.trim() || 'Player').slice(0, 18);
+  roomName = (roomInput.value.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'greenhollow').slice(0, 24);
+  localStorage.setItem('mossvale-player', playerName);
+  localStorage.setItem('mossvale-room', roomName);
+  activePack = startPackSelect.value;
+  localStorage.setItem('mossvale-pack', activePack);
+  packSelect.value = activePack;
+  $('#settings-player').textContent = playerName;
+  $('#settings-room').textContent = roomName;
+  roomLabel.textContent = `ROOM: ${roomName.toUpperCase()}`;
+  intro.style.display = 'none';
+  document.querySelectorAll('.hidden-ui').forEach((element) => element.classList.remove('hidden-ui'));
+  gameStarted = true;
+  localPlayerId = null;
+  generateWorld();
+  rebuildWorldMeshes();
+  connectToRoom();
+  canvas.requestPointerLock?.();
+}
+
+playButton.addEventListener('click', startGame);
+nameInput.value = localStorage.getItem('mossvale-player') || '';
+roomInput.value = localStorage.getItem('mossvale-room') || 'greenhollow';
+startPackSelect.value = activePack;
+packSelect.value = activePack;
+
+$('#settings-button').addEventListener('click', () => { settingsPanel.hidden = !settingsPanel.hidden; });
+$('#close-settings').addEventListener('click', () => { settingsPanel.hidden = true; });
+packSelect.addEventListener('change', () => applyTexturePack(packSelect.value));
+startPackSelect.addEventListener('change', () => { activePack = startPackSelect.value; });
+$('#leave-button').addEventListener('click', () => {
+  if (socket) socket.close();
+  socket = null;
+  for (const id of [...remotes.keys()]) removeRemote(id);
+  settingsPanel.hidden = true;
+  intro.style.display = 'grid';
+  document.querySelectorAll('.topbar,.coordinates,.selected-label,.hotbar,.chat-panel,.crosshair').forEach((element) => element.classList.add('hidden-ui'));
+  gameStarted = false;
+  if (document.pointerLockElement) document.exitPointerLock();
+});
+
+$('#chat-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const text = chatInput.value.trim();
+  if (!text) return;
+  if (socket?.readyState === WebSocket.OPEN) sendMessage({ type: 'chat', text });
+  else addChatMessage('自分', text);
+  chatInput.value = '';
+});
+
+window.addEventListener('keydown', (event) => {
+  if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return;
+  keys.add(event.code);
+  if (event.code === 'Space' && gameStarted && grounded) {
+    velocityY = 7.2;
+    grounded = false;
+    event.preventDefault();
+  }
+  if (/^Digit[1-7]$/.test(event.code)) chooseBlock(Number(event.code.slice(-1)));
+  if (event.code === 'Escape') pointerLocked = false;
+});
+window.addEventListener('keyup', (event) => keys.delete(event.code));
+document.addEventListener('pointerlockchange', () => {
+  pointerLocked = document.pointerLockElement === canvas;
+  if (gameStarted && !pointerLocked) showToast('画面をクリックすると視点操作を再開します');
+});
+canvas.addEventListener('click', () => {
+  if (gameStarted && !pointerLocked && !settingsPanel.hidden) return;
+  if (gameStarted && !pointerLocked) canvas.requestPointerLock?.();
+});
+canvas.addEventListener('mousedown', (event) => {
+  if (!gameStarted || !pointerLocked) return;
+  if (event.button === 0) mineBlock();
+  if (event.button === 2) placeBlock();
+});
+canvas.addEventListener('contextmenu', (event) => event.preventDefault());
+window.addEventListener('mousemove', (event) => {
+  if (!pointerLocked) return;
+  yaw -= event.movementX * 0.0022;
+  pitch -= event.movementY * 0.0022;
+  pitch = Math.max(-Math.PI / 2 + 0.04, Math.min(Math.PI / 2 - 0.04, pitch));
+});
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+});
+
+function updatePlayer(delta, elapsed) {
+  if (!gameStarted) return;
+  const forwardInput = (keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0);
+  const sideInput = (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0);
+  const inputLength = Math.hypot(forwardInput, sideInput) || 1;
+  const forward = forwardInput / inputLength;
+  const side = sideInput / inputLength;
+  const speed = keys.has('ShiftLeft') || keys.has('ShiftRight') ? 7.2 : 5.2;
+  const moveX = (-Math.sin(yaw) * forward + Math.cos(yaw) * side) * speed * delta;
+  const moveZ = (-Math.cos(yaw) * forward - Math.sin(yaw) * side) * speed * delta;
+  const nextX = player.x + moveX;
+  if (!bodyCollides(nextX, player.y, player.z)) player.x = nextX;
+  else if (grounded) {
+    const stepFloor = findFloor(nextX, player.z, player.y + 1.2);
+    if (stepFloor > player.y && stepFloor - player.y <= 1.01 && !bodyCollides(nextX, stepFloor, player.z)) {
+      player.x = nextX;
+      player.y = stepFloor;
+    }
+  }
+  const nextZ = player.z + moveZ;
+  if (!bodyCollides(player.x, player.y, nextZ)) player.z = nextZ;
+  else if (grounded) {
+    const stepFloor = findFloor(player.x, nextZ, player.y + 1.2);
+    if (stepFloor > player.y && stepFloor - player.y <= 1.01 && !bodyCollides(player.x, stepFloor, nextZ)) {
+      player.z = nextZ;
+      player.y = stepFloor;
+    }
+  }
+
+  const previousY = player.y;
+  velocityY -= 19.5 * delta;
+  const nextY = player.y + velocityY * delta;
+  if (velocityY <= 0) {
+    const floor = findFloor(player.x, player.z, previousY + 0.2);
+    if (nextY <= floor && previousY >= floor - 0.05) {
+      player.y = floor;
+      velocityY = 0;
+      grounded = true;
+    } else {
+      player.y = nextY;
+      grounded = false;
+    }
+  } else if (!bodyCollides(player.x, nextY, player.z)) {
+    player.y = nextY;
+    grounded = false;
+  } else {
+    velocityY = 0;
+  }
+  if (player.y < -12) {
+    player.y = findFloor(player.x, player.z, 140) + 1;
+    velocityY = 0;
+  }
+
+  camera.position.set(player.x, player.y + 1.62, player.z);
+  camera.rotation.set(pitch, yaw, 0, 'YXZ');
+  $('#coordinates').textContent = `X ${player.x.toFixed(1)} · Y ${player.y.toFixed(1)} · Z ${player.z.toFixed(1)}`;
+  if (elapsed - lastMoveSend > 0.05) {
+    lastMoveSend = elapsed;
+    sendMessage({ type: 'move', position: player, yaw });
+  }
+}
+
+function updateRemotePlayers() {
+  for (const avatar of remotes.values()) {
+    if (avatar.userData.target) avatar.position.lerp(avatar.userData.target, 0.18);
+    if (Number.isFinite(avatar.userData.targetYaw)) avatar.rotation.y += (avatar.userData.targetYaw - avatar.rotation.y) * 0.18;
+  }
+}
+
+function animate() {
+  requestAnimationFrame(animate);
+  const delta = Math.min(clock.getDelta(), 0.05);
+  const elapsed = clock.elapsedTime;
+  updatePlayer(delta, elapsed);
+  updateRemotePlayers();
+  renderer.render(scene, camera);
+}
+
+try {
+  generateWorld();
+  rebuildWorldMeshes();
+  camera.position.set(0.5, player.y + 1.62, 0.5);
+  camera.rotation.set(pitch, yaw, 0, 'YXZ');
+  chooseBlock(selectedBlock);
+  animate();
+} catch (error) {
+  fatalError.hidden = false;
+  fatalError.textContent = `ゲームの初期化に失敗しました: ${error.message}`;
+  console.error(error);
+}
+
+window.addEventListener('beforeunload', () => { if (socket) socket.close(); });
