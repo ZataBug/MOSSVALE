@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#17251f" />
+  <meta name="description" content="Mossvale — a custom voxel world you can explore and build together." />
+  <title>Mossvale — Voxel World</title>
+</head>
+<body>
+  <canvas id="game-canvas" aria-label="Mossvale 3D game world"></canvas>
+
+  <div id="topbar" class="topbar hidden-ui">
+    <div class="brand"><span class="brand-mark">M</span><span>MOSSVALE</span><small>VOXEL WORLD</small></div>
+    <div class="top-status"><span id="connection-dot" class="status-dot"></span><span id="connection-label">接続待機中</span><span class="status-divider"></span><span id="room-label">ROOM: GREENHOLLOW</span></div>
+    <button id="settings-button" class="icon-button" title="設定" aria-label="設定">⚙</button>
+  </div>
+
+  <div id="crosshair" class="crosshair hidden-ui"><i></i><b></b></div>
+  <div id="coordinates" class="coordinates hidden-ui">X 0 · Y 0 · Z 0</div>
+  <div id="selected-label" class="selected-label hidden-ui">GRASS BLOCK</div>
+  <div id="toast" class="toast" role="status"></div>
+
+  <div id="hotbar" class="hotbar hidden-ui" aria-label="ブロック選択">
+    <button class="hotbar-slot active" data-block="1"><span class="block-icon stone"></span><small>1</small></button>
+    <button class="hotbar-slot" data-block="2"><span class="block-icon dirt"></span><small>2</small></button>
+    <button class="hotbar-slot" data-block="3"><span class="block-icon grass"></span><small>3</small></button>
+    <button class="hotbar-slot" data-block="4"><span class="block-icon sand"></span><small>4</small></button>
+    <button class="hotbar-slot" data-block="5"><span class="block-icon planks"></span><small>5</small></button>
+    <button class="hotbar-slot" data-block="6"><span class="block-icon moss"></span><small>6</small></button>
+    <button class="hotbar-slot" data-block="7"><span class="block-icon crystal"></span><small>7</small></button>
+  </div>
+
+  <aside id="settings-panel" class="settings-panel" hidden>
+    <div class="panel-heading"><div><small>WORLD OPTIONS</small><h2>設定</h2></div><button id="close-settings" class="icon-button" aria-label="閉じる">×</button></div>
+    <label for="texture-pack">テクスチャパック</label>
+    <select id="texture-pack"><option value="meadow">Meadow — Moss & Stone</option><option value="ember">Ember — Dusk & Copper</option></select>
+    <p class="panel-note">PNGテクスチャは public/textures/ 内の画像を差し替えると変更できます。</p>
+    <div class="settings-line"><span>プレイヤー</span><strong id="settings-player">Player</strong></div>
+    <div class="settings-line"><span>ルーム</span><strong id="settings-room">greenhollow</strong></div>
+    <div class="settings-line"><span>操作</span><strong>WASD / Space</strong></div>
+    <button id="leave-button" class="secondary-button">タイトルへ戻る</button>
+  </aside>
+
+  <section id="chat-panel" class="chat-panel hidden-ui">
+    <div id="chat-log" class="chat-log"><div class="chat-message system-message">Mossvaleへようこそ。チャットで挨拶しよう。</div></div>
+    <form id="chat-form" class="chat-form"><input id="chat-input" maxlength="180" autocomplete="off" placeholder="メッセージを送信..." aria-label="チャットメッセージ" /><button type="submit" aria-label="送信">➤</button></form>
+  </section>
+
+  <section id="start-screen" class="start-screen">
+    <div class="start-backdrop"></div>
+    <div class="start-card">
+      <div class="eyebrow"><span></span> A WORLD BUILT TOGETHER</div>
+      <div class="hero-mark">M</div>
+      <h1>MOSSVALE</h1>
+      <p class="hero-subtitle">小さなブロックから、自分だけの世界を。</p>
+      <div class="start-fields">
+        <label for="player-name">プレイヤー名</label>
+        <input id="player-name" maxlength="18" autocomplete="nickname" placeholder="Player" value="" />
+        <label for="room-name">ワールド名 / ルーム</label>
+        <input id="room-name" maxlength="24" autocomplete="off" value="greenhollow" />
+        <label for="start-texture-pack">テクスチャパック</label>
+        <select id="start-texture-pack"><option value="meadow">Meadow — Moss & Stone</option><option value="ember">Ember — Dusk & Copper</option></select>
+        <button id="play-button" class="play-button">ワールドに入る <span>→</span></button>
+      </div>
+      <div class="start-footnote">PC / Chromebook · WebGL対応ブラウザ · マルチプレイ対応</div>
+    </div>
+    <div class="start-controls"><span><b>W A S D</b> 移動</span><span><b>SPACE</b> ジャンプ</span><span><b>CLICK</b> 視点操作</span></div>
+  </section>
+
+  <div id="fatal-error" class="fatal-error" hidden></div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

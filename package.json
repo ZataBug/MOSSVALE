@@ -1,0 +1,19 @@
+{
+  "name": "mossvale-codespaces",
+  "private": true,
+  "version": "0.2.0",
+  "type": "module",
+  "scripts": {
+    "dev": "node server.mjs",
+    "build": "vite build",
+    "start": "NODE_ENV=production node server.mjs"
+  },
+  "dependencies": {
+    "connect": "^3.7.0",
+    "three": "0.165.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "vite": "^5.4.10"
+  }
+}
